@@ -1,5 +1,5 @@
 /*
- * Copyright 2002-2022 the original author or authors.
+ * Copyright 2002-2023 the original author or authors.
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -132,6 +132,26 @@ class EvaluationTests extends AbstractExpressionTests {
 			.isThrownBy(expr::getValue)
 			.withCauseInstanceOf(IllegalStateException.class)
 			.satisfies(ex -> assertThat(ex.getMessageCode()).isEqualTo(SpelMessage.FLAWED_PATTERN));
+		}
+
+		@Test
+		void matchesWithPatternLengthThreshold() {
+			String pattern = String.format("^(%s|X)", repeat("12345", 199));
+			assertThat(pattern).hasSize(1000);
+			Expression expr = parser.parseExpression("'X' matches '" + pattern + "'");
+			assertThat(expr.getValue(context, Boolean.class)).isTrue();
+
+			pattern += "?";
+			assertThat(pattern).hasSize(1001);
+			evaluateAndCheckError("'abc' matches '" + pattern + "'", Boolean.class, SpelMessage.MAX_REGEX_LENGTH_EXCEEDED);
+		}
+
+		private String repeat(String str, int count) {
+			StringBuilder result = new StringBuilder(str.length() * count);
+			for (int i = 0; i < count; i++) {
+				result.append(str);
+			}
+			return result.toString();
 		}
 
 		// mixing operators
