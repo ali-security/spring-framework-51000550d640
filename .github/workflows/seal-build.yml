@@ -1,0 +1,138 @@
+# Authored for the sealed build: upstream builds releases on Concourse
+# (ci/scripts/build-project.sh: ./gradlew build publishAllPublicationsToDeploymentRepository)
+# and ships no GitHub Actions workflow that builds or tests. This mirrors that
+# command on JDK 8, scoped to spring-expression and the spring-core module it
+# depends on (both are touched by the CVE fixes this package carries).
+name: Seal Build spring-expression
+
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Gradle test selector, e.g. ':spring-expression:test --tests org.springframework.expression.spel.EvaluationTests'; empty runs the full spring-expression + spring-core suites"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and test spring-expression (JDK 8)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GRADLE_FLAGS: "-Dorg.gradle.internal.launcher.welcomeMessageEnabled=false --no-daemon --max-workers=4 --console=plain --no-scan --no-build-cache --stacktrace --continue"
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 8
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '8'
+          cache: gradle
+
+      # settings.gradle applies com.gradle.enterprise 3.9 + io.spring.ge.conventions 0.0.9;
+      # 0.0.9 resolves only from repo.spring.io/release, which now requires authentication,
+      # so plugin resolution fails on any machine outside Spring's CI. Build scans are not
+      # part of the build output; drop them on the runner checkout only.
+      - name: Drop Gradle Enterprise build-scan plugins (unresolvable outside Spring CI)
+        shell: bash
+        run: |
+          python3 - <<'EOF'
+          import re
+          p = 'settings.gradle'
+          s = open(p).read()
+          def drop_block(text, head):
+              i = text.find(head)
+              if i < 0:
+                  return text
+              j = text.index('{', i)
+              depth = 0
+              for k in range(j, len(text)):
+                  if text[k] == '{':
+                      depth += 1
+                  elif text[k] == '}':
+                      depth -= 1
+                      if depth == 0:
+                          return text[:i] + text[k + 1:]
+              return text
+          s = re.sub(r'.*maven \{ url "https://repo\.spring\.io/release" \}\n', '', s)
+          s = drop_block(s, '\nplugins {')
+          s = drop_block(s, 'settings.gradle.projectsLoaded {')
+          open(p, 'w').write(s)
+          EOF
+          cat settings.gradle
+
+      - name: Configure Gradle (test reporting, no lint gates)
+        shell: bash
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/seal.gradle <<'GRADLE'
+          allprojects {
+            // Checkstyle (incl. checkstyleNohttp) is a style gate, not a test.
+            tasks.withType(org.gradle.api.plugins.quality.Checkstyle).configureEach { enabled = false }
+            tasks.withType(Test).configureEach { t ->
+              t.outputs.upToDateWhen { false }
+              t.outputs.cacheIf { false }
+              // A wedged test fails by name instead of silently eating the job budget.
+              t.systemProperty "junit.jupiter.execution.timeout.testable.method.default", "5 m"
+              t.timeout = java.time.Duration.ofMinutes(40)
+              t.testLogging {
+                events "failed"
+                exceptionFormat "full"
+                showStackTraces true
+              }
+              def skippedFile = t.project.file("build/seal-skipped/${t.name}.tsv")
+              t.doFirst {
+                skippedFile.parentFile.mkdirs()
+                skippedFile.text = ''
+              }
+              t.afterTest { desc, result ->
+                if (result.resultType == TestResult.ResultType.SKIPPED) {
+                  skippedFile << "${desc.className}\t${desc.name}\n"
+                }
+              }
+              t.afterSuite { desc, result ->
+                if (desc.parent == null) {
+                  println "TEST SUMMARY ${t.path}: tests=${result.testCount} passed=${result.successfulTestCount} failed=${result.failedTestCount} skipped=${result.skippedTestCount} result=${result.resultType}"
+                }
+              }
+            }
+            // spring.io (Cloudflare) answers 403 to the JDK's default "Java/1.8" User-Agent, so
+            // ResourceTests.nonFileResourceExists would abort on its reachability assumption.
+            if (project.path == ':spring-core') {
+              tasks.withType(Test).configureEach { t ->
+                t.systemProperty "http.agent", "Mozilla/5.0 (compatible; seal-ci)"
+              }
+            }
+          }
+          GRADLE
+
+      - name: Build and test
+        shell: bash
+        run: |
+          mkdir -p seal-logs
+          if [ -n "${{ inputs.test-filter }}" ]; then
+            ./gradlew $GRADLE_FLAGS :spring-expression:jar ${{ inputs.test-filter }} 2>&1 | tee seal-logs/gradle.log
+          else
+            ./gradlew $GRADLE_FLAGS :spring-expression:jar :spring-expression:check :spring-core:check 2>&1 | tee seal-logs/gradle.log
+          fi
+
+      - name: Report test results and skip reasons
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          python3 .github/scripts/seal_skip_report.py
+          echo "---- Gradle test summaries ----"
+          grep -E "TEST SUMMARY" seal-logs/gradle.log
+
+      - name: Upload spring-expression jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: spring-expression-jar
+          path: spring-expression/build/libs/spring-expression-5.3.20.jar
+          if-no-files-found: error
