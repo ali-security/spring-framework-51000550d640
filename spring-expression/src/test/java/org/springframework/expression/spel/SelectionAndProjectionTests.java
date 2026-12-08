@@ -17,13 +17,18 @@
 package org.springframework.expression.spel;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.expression.EvaluationContext;
 import org.springframework.expression.Expression;
@@ -39,7 +44,7 @@ import static org.assertj.core.api.Assertions.assertThat;
  * @author Sam Brannen
  * @author Juergen Hoeller
  */
-class SelectionAndProjectionTests {
+class SelectionAndProjectionTests extends AbstractExpressionTests {
 
 	@Test
 	@SuppressWarnings("unchecked")
@@ -205,6 +210,31 @@ class SelectionAndProjectionTests {
 		assertThat(colorsMap.keySet().iterator().next()).isEqualTo("brown");
 	}
 
+	/**
+	 * The selection operators should track 1 operation for the selection itself
+	 * and 1 operation for each element processed, regardless of whether the
+	 * element matches the selection criteria.
+	 */
+	@ParameterizedTest
+	@ValueSource(strings = {
+		"#root.?[false]",
+		"#root.?[true]",
+		"#root.^[false]",
+		"#root.$[false]",
+		"#root.$[true]"
+	})
+	void selectionTracksEachElement(String expression) {
+		assertMaxOperations(expression, tenNumbers(), 11);
+		assertMaxOperations(expression, tenNumbers().toArray(new Integer[0]), 11);
+		assertMaxOperations(expression, tenNumbersMap(), 11);
+	}
+
+	@Test
+	void selectFirstTracksElementsUntilFirstMatch() {
+		assertMaxOperations("#root.^[true]", tenNumbers(), 2);
+		assertMaxOperations("#root.^[true]", tenNumbersMap(), 2);
+	}
+
 	@Test
 	@SuppressWarnings("unchecked")
 	void projectionWithList() throws Exception {
@@ -252,6 +282,28 @@ class SelectionAndProjectionTests {
 		assertThat(typedValue.getTypeDescriptor().getElementTypeDescriptor().getType()).isEqualTo(Number.class);
 		Number[] array = (Number[]) value;
 		assertThat(array).containsExactly(5, 5.9f, 7);
+	}
+
+	/**
+	 * The projection operator should track 1 operation for the projection itself
+	 * and 1 operation for each element processed.
+	 */
+	@Test
+	void projectionTracksEachElement() {
+		assertMaxOperations("#root.![#this]", tenNumbers(), 11);
+		assertMaxOperations("#root.![#this]", tenNumbers().toArray(new Integer[0]), 11);
+		assertMaxOperations("#root.![#this]", tenNumbersMap(), 11);
+	}
+
+
+	private static List<Integer> tenNumbers() {
+		return IntStream.rangeClosed(1, 10).boxed().collect(Collectors.toList());
+	}
+
+	private static Map<Integer, Integer> tenNumbersMap() {
+		Map<Integer, Integer> map = new LinkedHashMap<>();
+		tenNumbers().forEach(number -> map.put(number, number));
+		return map;
 	}
 
 
